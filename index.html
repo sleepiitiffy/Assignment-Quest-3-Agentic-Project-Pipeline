@@ -22,8 +22,18 @@
   <p>Click on a cube to change its colour.</p>
   <canvas id="scene"></canvas>
 
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/"
+      }
+    }
+  </script>
+
   <script type="module">
     import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js';
+    import { DragControls } from 'https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/controls/DragControls.js';
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0xeeeeee);
@@ -98,6 +108,9 @@
 
     // Detect when the mouse moves over a cube.
     renderer.domElement.addEventListener('pointermove', (event) => {
+      // Skip hover changes while dragging so drag interactions stay clear.
+      if (isMoveDragging || rightDragCube) return;
+
       const hit = pick(event);
       const cube = hit ? hit.object : null;
 
@@ -122,6 +135,12 @@
 
     // Detect when a cube is clicked.
     renderer.domElement.addEventListener('click', (event) => {
+      // Ignore the click that can happen right after a drag.
+      if (suppressNextClick) {
+        suppressNextClick = false;
+        return;
+      }
+
       const hit = pick(event);
 
       if (hit) {
@@ -138,6 +157,71 @@
       } else {
         console.log('No cube selected.');
       }
+    });
+
+    // Prevent the browser right-click menu so right-drag can be used later.
+    renderer.domElement.addEventListener('contextmenu', (event) => {
+      event.preventDefault();
+    });
+
+    // Add DragControls for left-drag move (PAN).
+    const dragControls = new DragControls(cubes, camera, renderer.domElement);
+    dragControls.mouseButtons.LEFT = THREE.MOUSE.PAN;
+    dragControls.mouseButtons.RIGHT = -1; // Disable built-in right-drag rotate; we handle right-drag scaling ourselves.
+
+    let isMoveDragging = false;
+    let suppressNextClick = false;
+
+    dragControls.addEventListener('dragstart', (event) => {
+      isMoveDragging = true;
+      suppressNextClick = true;
+      console.log('Move drag start:', event.object.name);
+    });
+
+    dragControls.addEventListener('dragend', (event) => {
+      isMoveDragging = false;
+      console.log('Move drag end:', event.object.name);
+    });
+
+    // Right-drag to scale a cube.
+    let rightDragCube = null;
+    let rightDragStartY = 0;
+    let rightDragStartScale = 1;
+
+    renderer.domElement.addEventListener('pointerdown', (event) => {
+      // Only handle right mouse button for scaling.
+      if (event.button !== 2) return;
+
+      const hit = pick(event);
+      if (!hit) return;
+
+      rightDragCube = hit.object;
+      rightDragStartY = event.clientY;
+      rightDragStartScale = rightDragCube.scale.x; // Cubes are scaled evenly, so x/y/z match.
+      suppressNextClick = true;
+
+      console.log('Scale drag start:', rightDragCube.name);
+    });
+
+    renderer.domElement.addEventListener('pointermove', (event) => {
+      if (!rightDragCube) return;
+
+      // Drag up to grow, drag down to shrink.
+      const dragDistance = rightDragStartY - event.clientY;
+      const nextScale = THREE.MathUtils.clamp(
+        rightDragStartScale + dragDistance * 0.01,
+        0.3,
+        3
+      );
+
+      rightDragCube.scale.setScalar(nextScale);
+    });
+
+    window.addEventListener('pointerup', (event) => {
+      if (event.button !== 2 || !rightDragCube) return;
+
+      console.log('Scale drag end:', rightDragCube.name, 'scale:', rightDragCube.scale.x.toFixed(2));
+      rightDragCube = null;
     });
 
     // Animate the cubes.
