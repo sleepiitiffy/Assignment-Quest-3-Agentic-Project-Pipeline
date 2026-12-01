@@ -35,12 +35,45 @@
     import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js';
     import { DragControls } from 'https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/controls/DragControls.js';
 
+    // Tunable constants
+    const ROOM_HEIGHT = 8;
+    const ROOM_DEPTH_BASE = 10;
+    const ROOM_WALL_COLOR = 0xf5f5f2;
+    const ROOM_WALL_THICKNESS = 0.2;
+    const FLOOR_COLOR = 0xfbfbf8;
+    const CEILING_COLOR = 0xf7f7f4;
+
+    const AMBIENT_COLOR = 0xfff1dd;
+    const AMBIENT_INTENSITY = 0.55;
+    const DIR_LIGHT_COLOR = 0xffe6c7;
+    const DIR_LIGHT_INTENSITY = 0.9;
+    const SHADOW_MAP_SIZE = 1024;
+    const SHADOW_BIAS = -0.0005;
+
+    const ROOM_COLLISION_GAP = 0.15;
+    const SHAPE_COLLISION_GAP = 0.08;
+    const DEBUG_COLLISION = true;
+
+    const SHAPE_SIZE_SMALL = 0.7;
+    const SHAPE_SIZE_MEDIUM = 1;
+    const SHAPE_SIZE_LARGE = 1.35;
+    const PRIMARY_COLORS = [0xff3b30, 0x1e90ff, 0xffd60a];
+    const HOVER_GLOW_COLOR = 0x505050;
+    const MATERIAL_PRESETS = [
+      { roughness: 0.85, metalness: 0.05 }, // matte
+      { roughness: 0.25, metalness: 0.1 },  // glossy
+      { roughness: 0.35, metalness: 0.45 }  // slightly metallic
+    ];
+
+    const SPAWN_ATTEMPTS = 80;
+    const SPAWN_GAP = 0.25;
+
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0xeeeeee);
+    scene.background = new THREE.Color(0xfafaf7);
 
     const camera = new THREE.PerspectiveCamera(45, 16 / 9, 0.1, 100);
-    camera.position.set(4, 3, 7);
-    camera.lookAt(0, 0.5, 0);
+    camera.position.set(4.0, 3.3, 6.6);
+    camera.lookAt(0.2, 0.7, 0);
 
     const renderer = new THREE.WebGLRenderer({
       canvas: document.getElementById('scene'),
@@ -48,33 +81,213 @@
     });
 
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
-    // Create multiple cubes.
-    const geometry = new THREE.BoxGeometry(1, 1, 1);
+    // Create starting shapes (kept in "cubes" array for existing raycast/drag logic).
     const cubes = [];
-    const positions = [-2, 0, 2];
+    const shapeDefs = [
+      { type: 'cube', size: SHAPE_SIZE_MEDIUM, color: PRIMARY_COLORS[0], finish: MATERIAL_PRESETS[0], position: new THREE.Vector3(-2, SHAPE_SIZE_MEDIUM / 2, 0) },
+      { type: 'sphere', size: SHAPE_SIZE_SMALL, color: PRIMARY_COLORS[1], finish: MATERIAL_PRESETS[1], position: new THREE.Vector3(0, SHAPE_SIZE_SMALL / 2, 0) },
+      { type: 'cone', size: SHAPE_SIZE_LARGE, color: PRIMARY_COLORS[2], finish: MATERIAL_PRESETS[2], position: new THREE.Vector3(2, SHAPE_SIZE_LARGE / 2, 0) }
+    ];
 
-    positions.forEach((x, index) => {
+    shapeDefs.forEach((def, index) => {
+      let geometry;
+      if (def.type === 'cube') {
+        geometry = new THREE.BoxGeometry(def.size, def.size, def.size);
+      } else if (def.type === 'sphere') {
+        geometry = new THREE.SphereGeometry(def.size / 2, 32, 32);
+      } else {
+        geometry = new THREE.ConeGeometry(def.size / 2, def.size, 32);
+      }
+
       const material = new THREE.MeshStandardMaterial({
-        color: 0x6699cc
+        color: def.color,
+        roughness: def.finish.roughness,
+        metalness: def.finish.metalness
       });
 
-      const cube = new THREE.Mesh(geometry, material);
-      cube.position.set(x, 0.5, 0);
-      cube.name = 'Cube ' + (index + 1);
+      const shape = new THREE.Mesh(geometry, material);
+      shape.position.copy(def.position);
+      shape.name = def.type.charAt(0).toUpperCase() + def.type.slice(1) + ' ' + (index + 1);
+      shape.castShadow = true;
+      shape.receiveShadow = true;
 
-      scene.add(cube);
-      cubes.push(cube);
+      scene.add(shape);
+      cubes.push(shape);
     });
 
-    scene.add(new THREE.GridHelper(10, 10));
+    // Create a white dollhouse room (front wall removed).
+    const room = {
+      floor: null,
+      ceiling: null,
+      backWall: null,
+      leftWall: null,
+      rightWall: null,
+      width: 10,
+      depth: ROOM_DEPTH_BASE,
+      height: ROOM_HEIGHT
+    };
 
-    // Add lights so MeshStandardMaterial shows its base colour.
-    const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+    function getRoomSize() {
+      const aspect = renderer.domElement.clientWidth / Math.max(1, renderer.domElement.clientHeight);
+      const depth = ROOM_DEPTH_BASE;
+      const width = depth * aspect;
+      return { width, depth, height: ROOM_HEIGHT };
+    }
+
+    function createRoomPart(geometry, color) {
+      const material = new THREE.MeshStandardMaterial({ color, roughness: 0.95, metalness: 0.02 });
+      const mesh = new THREE.Mesh(geometry, material);
+      mesh.receiveShadow = true;
+      return mesh;
+    }
+
+    function buildOrUpdateRoom() {
+      const { width, depth, height } = getRoomSize();
+      room.width = width;
+      room.depth = depth;
+      room.height = height;
+
+      const floorGeo = new THREE.PlaneGeometry(width, depth);
+      const ceilingGeo = new THREE.PlaneGeometry(width, depth);
+      const backWallGeo = new THREE.PlaneGeometry(width, height);
+      const sideWallGeo = new THREE.PlaneGeometry(depth, height);
+
+      if (!room.floor) {
+        room.floor = createRoomPart(floorGeo, FLOOR_COLOR);
+        room.floor.rotation.x = -Math.PI / 2;
+        room.floor.position.set(0, 0, 0);
+        scene.add(room.floor);
+
+        room.ceiling = createRoomPart(ceilingGeo, CEILING_COLOR);
+        room.ceiling.rotation.x = Math.PI / 2;
+        room.ceiling.position.set(0, height, 0);
+        scene.add(room.ceiling);
+
+        room.backWall = createRoomPart(backWallGeo, ROOM_WALL_COLOR);
+        room.backWall.position.set(0, height / 2, -depth / 2);
+        scene.add(room.backWall);
+
+        room.leftWall = createRoomPart(sideWallGeo, ROOM_WALL_COLOR);
+        room.leftWall.rotation.y = Math.PI / 2;
+        room.leftWall.position.set(-width / 2, height / 2, 0);
+        scene.add(room.leftWall);
+
+        room.rightWall = createRoomPart(sideWallGeo, ROOM_WALL_COLOR);
+        room.rightWall.rotation.y = -Math.PI / 2;
+        room.rightWall.position.set(width / 2, height / 2, 0);
+        scene.add(room.rightWall);
+      } else {
+        room.floor.geometry.dispose();
+        room.floor.geometry = floorGeo;
+        room.floor.position.set(0, 0, 0);
+
+        room.ceiling.geometry.dispose();
+        room.ceiling.geometry = ceilingGeo;
+        room.ceiling.position.set(0, height, 0);
+
+        room.backWall.geometry.dispose();
+        room.backWall.geometry = backWallGeo;
+        room.backWall.position.set(0, height / 2, -depth / 2);
+
+        room.leftWall.geometry.dispose();
+        room.leftWall.geometry = sideWallGeo;
+        room.leftWall.position.set(-width / 2, height / 2, 0);
+
+        room.rightWall.geometry.dispose();
+        room.rightWall.geometry = sideWallGeo;
+        room.rightWall.position.set(width / 2, height / 2, 0);
+      }
+    }
+
+    // Collision helpers (bounding boxes).
+    function getShapeBox(shape, gap = SHAPE_COLLISION_GAP) {
+      const box = new THREE.Box3().setFromObject(shape);
+      box.min.x -= gap;
+      box.min.y -= gap;
+      box.min.z -= gap;
+      box.max.x += gap;
+      box.max.y += gap;
+      box.max.z += gap;
+      return box;
+    }
+
+    function getRoomInnerBox() {
+      const halfW = room.width / 2 - ROOM_COLLISION_GAP;
+      const halfD = room.depth / 2 - ROOM_COLLISION_GAP;
+      return new THREE.Box3(
+        new THREE.Vector3(-halfW, ROOM_COLLISION_GAP, -halfD),
+        new THREE.Vector3(halfW, room.height - ROOM_COLLISION_GAP, halfD)
+      );
+    }
+
+    function isBoxInsideRoom(box) {
+      const roomBox = getRoomInnerBox();
+      return box.min.x >= roomBox.min.x &&
+        box.min.y >= roomBox.min.y &&
+        box.min.z >= roomBox.min.z &&
+        box.max.x <= roomBox.max.x &&
+        box.max.y <= roomBox.max.y &&
+        box.max.z <= roomBox.max.z;
+    }
+
+    function boxOverlapsOthers(box, ignoreShape = null) {
+      return cubes.some((other) => {
+        if (other === ignoreShape) return false;
+        const otherBox = getShapeBox(other);
+        return box.intersectsBox(otherBox);
+      });
+    }
+
+    function canPlaceShape(shape, ignoreShape = null) {
+      const box = getShapeBox(shape);
+      return isBoxInsideRoom(box) && !boxOverlapsOthers(box, ignoreShape);
+    }
+
+    // Temporary collision debug visuals.
+    const collisionHelpers = new Map();
+
+    function refreshCollisionHelpers() {
+      if (!DEBUG_COLLISION) return;
+
+      cubes.forEach((shape) => {
+        let helper = collisionHelpers.get(shape);
+        if (!helper) {
+          helper = new THREE.Box3Helper(new THREE.Box3(), 0x00aa88);
+          collisionHelpers.set(shape, helper);
+          scene.add(helper);
+        }
+        helper.box.setFromObject(shape);
+        helper.visible = true;
+        helper.updateMatrixWorld(true);
+      });
+
+      for (const [shape, helper] of collisionHelpers.entries()) {
+        if (!cubes.includes(shape)) {
+          scene.remove(helper);
+          collisionHelpers.delete(shape);
+        }
+      }
+    }
+
+    // Add warm, soft lighting with gentle shadows.
+    const ambientLight = new THREE.AmbientLight(AMBIENT_COLOR, AMBIENT_INTENSITY);
     scene.add(ambientLight);
 
-    const directionalLight = new THREE.DirectionalLight(0xffffff, 0.8);
+    const directionalLight = new THREE.DirectionalLight(DIR_LIGHT_COLOR, DIR_LIGHT_INTENSITY);
     directionalLight.position.set(5, 10, 7);
+    directionalLight.castShadow = true;
+    directionalLight.shadow.mapSize.width = SHADOW_MAP_SIZE;
+    directionalLight.shadow.mapSize.height = SHADOW_MAP_SIZE;
+    directionalLight.shadow.bias = SHADOW_BIAS;
+    directionalLight.shadow.camera.near = 0.5;
+    directionalLight.shadow.camera.far = 40;
+    directionalLight.shadow.camera.left = -12;
+    directionalLight.shadow.camera.right = 12;
+    directionalLight.shadow.camera.top = 12;
+    directionalLight.shadow.camera.bottom = -12;
     scene.add(directionalLight);
 
     // Create the Raycaster and mouse position.
@@ -105,6 +318,7 @@
     }
 
     let hovered = null;
+    let selectedShape = null;
 
     // Detect when the mouse moves over a cube.
     renderer.domElement.addEventListener('pointermove', (event) => {
@@ -122,9 +336,9 @@
         glow(hovered, 0x000000);
       }
 
-      // Add a glow to the newly hovered cube.
+      // Add a glow to the newly hovered shape.
       if (cube) {
-        glow(cube, 0x505050);
+        glow(cube, HOVER_GLOW_COLOR);
       }
 
       hovered = cube;
@@ -133,7 +347,7 @@
       renderer.domElement.style.cursor = cube ? 'pointer' : '';
     });
 
-    // Detect when a cube is clicked.
+    // Detect when a shape is clicked.
     renderer.domElement.addEventListener('click', (event) => {
       // Ignore the click that can happen right after a drag.
       if (suppressNextClick) {
@@ -144,18 +358,15 @@
       const hit = pick(event);
 
       if (hit) {
-        // The first result is the closest intersection.
-        const selectedCube = hit.object;
+        selectedShape = hit.object;
+        const randomColor = PRIMARY_COLORS[Math.floor(Math.random() * PRIMARY_COLORS.length)];
+        selectedShape.material.color.set(randomColor);
 
-        // Change the selected cube's colour.
-        selectedCube.material.color.set(0xff6699);
-
-        console.log('Selected object:', selectedCube.name);
+        console.log('Selected object:', selectedShape.name);
         console.log('Distance:', hit.distance);
         console.log('Intersection point:', hit.point);
-
       } else {
-        console.log('No cube selected.');
+        console.log('No shape selected.');
       }
     });
 
@@ -231,23 +442,82 @@
         cube.rotation.y = time * 0.0005;
       });
 
+      refreshCollisionHelpers();
       renderer.render(scene, camera);
     }
 
     renderer.setAnimationLoop(animate);
 
+    function placeShapesRandomly() {
+      const placed = [];
+      const shapes = [...cubes];
+      console.log('Placing shapes randomly...', { roomWidth: room.width, roomDepth: room.depth });
+
+      // Move shapes out of the way so they don't block each other during placement.
+      shapes.forEach((shape) => {
+        shape.position.set(0, -999, 0);
+      });
+
+      shapes.forEach((shape) => {
+        const box = new THREE.Box3().setFromObject(shape);
+        const size = new THREE.Vector3();
+        box.getSize(size);
+        const halfW = size.x / 2;
+        const halfD = size.z / 2;
+        const halfH = size.y / 2;
+
+        let placedOk = false;
+        for (let attempt = 0; attempt < SPAWN_ATTEMPTS; attempt++) {
+          const minX = -room.width / 2 + ROOM_COLLISION_GAP + halfW;
+          const maxX = room.width / 2 - ROOM_COLLISION_GAP - halfW;
+          const minZ = -room.depth / 2 + ROOM_COLLISION_GAP + halfD;
+          const maxZ = room.depth / 2 - ROOM_COLLISION_GAP - halfD;
+
+          const x = THREE.MathUtils.lerp(minX, maxX, Math.random());
+          const z = THREE.MathUtils.lerp(minZ, maxZ, Math.random());
+          const y = halfH + 0.01;
+
+          shape.position.set(x, y, z);
+          shape.updateMatrixWorld(true);
+
+          const shapeBox = getShapeBox(shape, SPAWN_GAP);
+          const inside = isBoxInsideRoom(getShapeBox(shape));
+          const overlaps = placed.some((other) => getShapeBox(other, SPAWN_GAP).intersectsBox(shapeBox));
+
+          if (inside && !overlaps) {
+            placed.push(shape);
+            placedOk = true;
+            break;
+          }
+        }
+
+        if (!placedOk) {
+          // Fallback: place near center with slight offset.
+          console.warn('Fallback placement used for', shape.name);
+          shape.position.set((placed.length - 1) * 1.5, halfH + 0.01, 0);
+          shape.updateMatrixWorld(true);
+          placed.push(shape);
+        } else {
+          console.log('Placed', shape.name, 'at', shape.position.x.toFixed(2), shape.position.z.toFixed(2));
+        }
+      });
+    }
+
     // Resize the scene.
     function resize() {
-      const width = Math.min(900, window.innerWidth - 32);
-      const height = width * 9 / 16;
+      const width = Math.min(window.innerWidth - 32, 1100);
+      const height = Math.max(320, Math.min(window.innerHeight - 220, 760));
 
       renderer.setSize(width, height);
       camera.aspect = width / height;
       camera.updateProjectionMatrix();
+
+      buildOrUpdateRoom();
     }
 
     window.addEventListener('resize', resize);
     resize();
+    placeShapesRandomly();
   </script>
 </body>
 </html>
