@@ -1,4 +1,3 @@
-
 <!doctype html>
 <html lang="en">
 <head>
@@ -45,7 +44,7 @@
     const positions = [-2, 0, 2];
 
     positions.forEach((x, index) => {
-      const material = new THREE.MeshStandardMaterial({
+      const material = new THREE.MeshBasicMaterial({
         color: 0x6699cc
       });
 
@@ -68,50 +67,6 @@
 
     // Store the mouse position.
     const mouse = new THREE.Vector2();
-
-    // Find which cube is under the mouse.
-    function pick(event) {
-      const rect = renderer.domElement.getBoundingClientRect();
-
-      mouse.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
-      mouse.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
-
-      raycaster.setFromCamera(mouse, camera);
-
-      // Return the closest cube hit, or null if none.
-      return raycaster.intersectObjects(cubes, false)[0] ?? null;
-    }
-
-    // Change the glow of a cube using its emissive color.
-    function glow(cube, color) {
-      cube.material.emissive.set(color);
-    }
-
-    let hovered = null;
-
-    // Detect when the mouse moves over a cube.
-    renderer.domElement.addEventListener('pointermove', (event) => {
-      const hit = pick(event);
-      const cube = hit ? hit.object : null;
-
-      // Avoid updating if the mouse is still over the same cube.
-      if (cube === hovered) return;
-
-      // Remove the glow from the previous cube.
-      if (hovered) {
-        glow(hovered, 0x000000);
-      }
-
-      // Add a glow to the newly hovered cube.
-      if (cube) {
-        glow(cube, 0x505050);
-      }
-
-      hovered = cube;
-
-      // Change the cursor when hovering over a cube.
-      renderer.domElement.style.cursor = cube ? 'pointer' : '';
-    });
 
     // Detect when the canvas is clicked.
     document.getElementById('scene').addEventListener('click', (event) => {
