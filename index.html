@@ -1,25 +1,131 @@
-<!DOCTYPE html>
+
+<!doctype html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>My p5 Phone Sketch</title>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Raycaster Investigation</title>
   <style>
     body {
-      margin: 0;
-      padding: 0;
-      overflow: hidden;
-      background: #141414;
+      margin: 16px;
+      font-family: Arial, sans-serif;
+    }
+
+    canvas {
+      display: block;
+      max-width: 100%;
     }
   </style>
-
-  <!-- p5.js 2.x -->
-  <script src="https://cdn.jsdelivr.net/npm/p5@2.3.2/lib/p5.js"></script>
-
-  <!-- p5-phone: the permission tap and gesture lock -->
-  <script src="https://cdn.jsdelivr.net/npm/p5-phone@1.16.1/dist/p5-phone.min.js"></script>
 </head>
 <body>
-  <script src="sketch.js"></script>
+  <h1>Raycaster Investigation</h1>
+  <p>Click on a cube to change its colour.</p>
+  <canvas id="scene"></canvas>
+
+  <script type="module">
+    import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js';
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0xeeeeee);
+
+    const camera = new THREE.PerspectiveCamera(45, 16 / 9, 0.1, 100);
+    camera.position.set(4, 3, 7);
+    camera.lookAt(0, 0.5, 0);
+
+    const renderer = new THREE.WebGLRenderer({
+      canvas: document.getElementById('scene'),
+      antialias: true
+    });
+
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+
+    // Create multiple cubes.
+    const geometry = new THREE.BoxGeometry(1, 1, 1);
+    const cubes = [];
+    const positions = [-2, 0, 2];
+
+    positions.forEach((x, index) => {
+      const material = new THREE.MeshBasicMaterial({
+        color: 0x6699cc
+      });
+
+      const cube = new THREE.Mesh(geometry, material);
+      cube.position.set(x, 0.5, 0);
+      cube.name = 'Cube ' + (index + 1);
+
+      scene.add(cube);
+      cubes.push(cube);
+    });
+
+    scene.add(new THREE.GridHelper(10, 10));
+
+    // Create a Raycaster.
+    const raycaster = new THREE.Raycaster();
+
+    // Set the minimum and maximum detection distance.
+    raycaster.near = 0;
+    raycaster.far = 20;
+
+    // Store the mouse position.
+    const mouse = new THREE.Vector2();
+
+    // Detect when the canvas is clicked.
+    document.getElementById('scene').addEventListener('click', (event) => {
+
+      const canvas = renderer.domElement;
+      const rect = canvas.getBoundingClientRect();
+
+      // Convert mouse position to normalized device coordinates.
+      mouse.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
+      mouse.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
+
+      // creates ray from the camera through mouse position
+      raycaster.setFromCamera(mouse, camera);
+
+      // Check which cubes the ray intersects.
+      const intersections = raycaster.intersectObjects(cubes, false);
+
+      if (intersections.length > 0) {
+
+        // The first result is the closest intersection.
+        const selectedCube = intersections[0].object;
+
+        // Change the selected cube's colour.
+        selectedCube.material.color.set(0xff6699);
+
+        console.log('Selected object:', selectedCube.name);
+        console.log('Distance:', intersections[0].distance);
+        console.log('Intersection point:', intersections[0].point);
+
+      } else {
+        console.log('No cube selected.');
+      }
+    });
+
+    // Animate the cubes.
+    function animate(time) {
+      cubes.forEach((cube) => {
+        cube.rotation.x = time * 0.0003;
+        cube.rotation.y = time * 0.0005;
+      });
+
+      renderer.render(scene, camera);
+    }
+
+    renderer.setAnimationLoop(animate);
+
+    // Resize the scene.
+    function resize() {
+      const width = Math.min(900, window.innerWidth - 32);
+      const height = width * 9 / 16;
+
+      renderer.setSize(width, height);
+      camera.aspect = width / height;
+      camera.updateProjectionMatrix();
+    }
+
+    window.addEventListener('resize', resize);
+    resize();
+  </script>
 </body>
 </html>
