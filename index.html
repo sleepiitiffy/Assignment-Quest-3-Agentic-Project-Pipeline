@@ -1,3 +1,4 @@
+
 <!doctype html>
 <html lang="en">
 <head>
@@ -44,7 +45,7 @@
     const positions = [-2, 0, 2];
 
     positions.forEach((x, index) => {
-      const material = new THREE.MeshBasicMaterial({
+      const material = new THREE.MeshStandardMaterial({
         color: 0x6699cc
       });
 
@@ -58,43 +59,81 @@
 
     scene.add(new THREE.GridHelper(10, 10));
 
-    // Create a Raycaster.
-    const raycaster = new THREE.Raycaster();
+    // Add lights so MeshStandardMaterial shows its base colour.
+    const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+    scene.add(ambientLight);
 
-    // Set the minimum and maximum detection distance.
+    const directionalLight = new THREE.DirectionalLight(0xffffff, 0.8);
+    directionalLight.position.set(5, 10, 7);
+    scene.add(directionalLight);
+
+    // Create the Raycaster and mouse position.
+    const raycaster = new THREE.Raycaster();
     raycaster.near = 0;
     raycaster.far = 20;
 
-    // Store the mouse position.
     const mouse = new THREE.Vector2();
 
-    // Detect when the canvas is clicked.
-    document.getElementById('scene').addEventListener('click', (event) => {
-
-      const canvas = renderer.domElement;
-      const rect = canvas.getBoundingClientRect();
+    // Detect which object is underneath the mouse.
+    function pick(event) {
+      const rect = renderer.domElement.getBoundingClientRect();
 
       // Convert mouse position to normalized device coordinates.
       mouse.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
       mouse.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
 
-      // creates ray from the camera through mouse position
+      // Create a ray from the camera through the mouse position.
       raycaster.setFromCamera(mouse, camera);
 
-      // Check which cubes the ray intersects.
-      const intersections = raycaster.intersectObjects(cubes, false);
+      // Return the closest intersection, or null if nothing was hit.
+      return raycaster.intersectObjects(cubes, false)[0] ?? null;
+    }
 
-      if (intersections.length > 0) {
+    // Change the glow of a cube using its emissive colour.
+    function glow(cube, color) {
+      cube.material.emissive.set(color);
+    }
 
+    let hovered = null;
+
+    // Detect when the mouse moves over a cube.
+    renderer.domElement.addEventListener('pointermove', (event) => {
+      const hit = pick(event);
+      const cube = hit ? hit.object : null;
+
+      // Avoid updating if the mouse is still over the same cube.
+      if (cube === hovered) return;
+
+      // Remove the glow from the previous cube.
+      if (hovered) {
+        glow(hovered, 0x000000);
+      }
+
+      // Add a glow to the newly hovered cube.
+      if (cube) {
+        glow(cube, 0x505050);
+      }
+
+      hovered = cube;
+
+      // Change the cursor when hovering over a cube.
+      renderer.domElement.style.cursor = cube ? 'pointer' : '';
+    });
+
+    // Detect when a cube is clicked.
+    renderer.domElement.addEventListener('click', (event) => {
+      const hit = pick(event);
+
+      if (hit) {
         // The first result is the closest intersection.
-        const selectedCube = intersections[0].object;
+        const selectedCube = hit.object;
 
         // Change the selected cube's colour.
         selectedCube.material.color.set(0xff6699);
 
         console.log('Selected object:', selectedCube.name);
-        console.log('Distance:', intersections[0].distance);
-        console.log('Intersection point:', intersections[0].point);
+        console.log('Distance:', hit.distance);
+        console.log('Intersection point:', hit.point);
 
       } else {
         console.log('No cube selected.');
