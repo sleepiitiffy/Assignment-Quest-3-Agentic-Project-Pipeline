@@ -4,23 +4,110 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Raycaster Investigation</title>
+  <title>Interactive Gallery</title>
   <style>
     body {
       margin: 16px;
       font-family: Arial, sans-serif;
+      background: #f7f7f4;
+      color: #333;
+    }
+
+    .scene-wrap {
+      position: relative;
+      display: inline-block;
+      max-width: 100%;
     }
 
     canvas {
       display: block;
       max-width: 100%;
     }
+
+    .anim-toggle {
+      position: absolute;
+      top: 10px;
+      right: 10px;
+      z-index: 3;
+      background: rgba(255,255,255,0.6);
+      backdrop-filter: blur(6px);
+      -webkit-backdrop-filter: blur(6px);
+      padding: 6px 10px;
+      border-radius: 14px;
+      font-size: 13px;
+      font-family: "Trebuchet MS", "Segoe UI", sans-serif;
+      color: #555;
+      user-select: none;
+    }
+
+    .anim-toggle input {
+      vertical-align: middle;
+      margin-right: 4px;
+    }
+
+    .cursor-trail {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      z-index: 2;
+    }
+
+    .ui-row {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 16px;
+      margin-top: 14px;
+      position: relative;
+    }
+
+    .glass-btn {
+      width: 56px;
+      height: 56px;
+      border-radius: 50%;
+      border: 1px solid rgba(255, 255, 255, 0.7);
+      background: rgba(255, 220, 235, 0.55);
+      box-shadow: 0 8px 20px rgba(0, 0, 0, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      font-size: 28px;
+      line-height: 1;
+      cursor: pointer;
+      color: #444;
+    }
+
+    .glass-btn:active {
+      transform: translateY(1px);
+    }
+
+    .ui-message {
+      min-height: 24px;
+      margin-top: 10px;
+      text-align: center;
+      font-size: 14px;
+      color: #666;
+    }
   </style>
 </head>
 <body>
-  <h1>Raycaster Investigation</h1>
-  <p>Click on a cube to change its colour.</p>
-  <canvas id="scene"></canvas>
+  <h1>Interactive Gallery</h1>
+  <p>Hover to highlight, click to select/change colour, left-drag to move, right-drag to scale. Use + to add, − to remove selected, and Clear to remove all.</p>
+  <div class="scene-wrap">
+    <label class="anim-toggle"><input id="animToggle" type="checkbox" checked> Animate</label>
+    <canvas id="scene"></canvas>
+    <canvas id="cursorTrail" class="cursor-trail"></canvas>
+  </div>
+  <div class="ui-row">
+    <button id="addShapeBtn" class="glass-btn" type="button" aria-label="Add shape">+</button>
+    <button id="removeShapeBtn" class="glass-btn" type="button" aria-label="Remove selected shape">−</button>
+  </div>
+  <div class="ui-row">
+    <button id="clearShapesBtn" class="glass-btn" type="button" aria-label="Clear all shapes" style="width:auto;padding:0 18px;border-radius:28px;font-size:16px;">Clear</button>
+  </div>
+  <div id="uiMessage" class="ui-message"></div>
 
   <script type="importmap">
     {
@@ -43,16 +130,17 @@
     const FLOOR_COLOR = 0xfbfbf8;
     const CEILING_COLOR = 0xf7f7f4;
 
-    const AMBIENT_COLOR = 0xfff1dd;
-    const AMBIENT_INTENSITY = 0.55;
-    const DIR_LIGHT_COLOR = 0xffe6c7;
-    const DIR_LIGHT_INTENSITY = 0.9;
+    const AMBIENT_COLOR = 0xffffff;
+    const AMBIENT_INTENSITY = 0.7;
+    const DIR_LIGHT_COLOR = 0xffffff;
+    const DIR_LIGHT_INTENSITY = 0.8;
     const SHADOW_MAP_SIZE = 1024;
     const SHADOW_BIAS = -0.0005;
 
-    const ROOM_COLLISION_GAP = 0.15;
-    const SHAPE_COLLISION_GAP = 0.08;
-    const DEBUG_COLLISION = true;
+    const ROOM_COLLISION_GAP = 0.02;
+    const SHAPE_COLLISION_GAP = 0;
+    const DEBUG_COLLISION = false;
+    const VIEW_MARGIN = 0.7;
 
     const SHAPE_SIZE_SMALL = 0.7;
     const SHAPE_SIZE_MEDIUM = 1;
@@ -60,13 +148,42 @@
     const PRIMARY_COLORS = [0xff3b30, 0x1e90ff, 0xffd60a];
     const HOVER_GLOW_COLOR = 0x505050;
     const MATERIAL_PRESETS = [
-      { roughness: 0.85, metalness: 0.05 }, // matte
-      { roughness: 0.25, metalness: 0.1 },  // glossy
-      { roughness: 0.35, metalness: 0.45 }  // slightly metallic
+      { roughness: 1, metalness: 0 },
+      { roughness: 0.95, metalness: 0 },
+      { roughness: 0.9, metalness: 0 }
     ];
 
     const SPAWN_ATTEMPTS = 80;
-    const SPAWN_GAP = 0.25;
+    const SPAWN_GAP = 0;
+
+    const SCALE_MIN = 0.3;
+    const SCALE_DRAG_SENSITIVITY = 0.35;
+    const RESIZE_RECLAMP_ATTEMPTS = 30;
+
+    const BUTTON_SIZE = 56;
+    const BUTTON_PASTEL_BG = 'rgba(255, 220, 235, 0.55)';
+    const BUTTON_SHADOW = '0 8px 20px rgba(0, 0, 0, 0.08)';
+    const UI_FONT = '"Trebuchet MS", "Segoe UI", sans-serif';
+
+    const ADD_SHAPE_SIZE = 0.9;
+    const MAX_SHAPES = 12;
+    const MESSAGE_TIMEOUT_MS = 1800;
+    const SELECT_MESSAGE_TEXT = 'Select a shape first.';
+
+    const ROTATION_SPEED_X = 0.0003;
+    const ROTATION_SPEED_Y = 0.0005;
+    const ANIMATION_ENABLED_DEFAULT = true;
+
+    const TRAIL_MAX_POINTS = 20;
+    const TRAIL_FADE_MS = 800;
+    const TRAIL_LINE_WIDTH = 2;
+    const TRAIL_COLORS = [
+      'rgba(255,59,48,0.8)',   // red
+      'rgba(30,144,255,0.8)',  // blue
+      'rgba(255,214,10,0.85)'  // yellow
+    ];
+    const TRAIL_SHAPES = ['circle', 'triangle', 'square'];
+    const TRAIL_SMOOTHING = 0.4;
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0xfafaf7);
@@ -81,15 +198,124 @@
     });
 
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    renderer.shadowMap.enabled = true;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.shadowMap.enabled = false;
 
     // Create starting shapes (kept in "cubes" array for existing raycast/drag logic).
     const cubes = [];
+
+    function makeProceduralTexture(kind = 'grain') {
+      const c = document.createElement('canvas');
+      c.width = 256;
+      c.height = 256;
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, 256, 256);
+
+      if (kind === 'grain' || kind === 'noise') {
+        const img = ctx.getImageData(0, 0, 256, 256);
+        for (let i = 0; i < img.data.length; i += 4) {
+          const n = Math.floor(Math.random() * 90);
+          img.data[i] = 255 - n;
+          img.data[i + 1] = 255 - n;
+          img.data[i + 2] = 255 - n;
+          img.data[i + 3] = 255;
+        }
+        ctx.putImageData(img, 0, 0);
+      } else if (kind === 'grid') {
+        ctx.strokeStyle = 'rgba(0,0,0,0.14)';
+        ctx.lineWidth = 2;
+        for (let i = 0; i <= 256; i += 32) {
+          ctx.beginPath(); ctx.moveTo(i, 0); ctx.lineTo(i, 256); ctx.stroke();
+          ctx.beginPath(); ctx.moveTo(0, i); ctx.lineTo(256, i); ctx.stroke();
+        }
+      } else if (kind === 'dots') {
+        ctx.fillStyle = 'rgba(0,0,0,0.13)';
+        for (let y = 16; y < 256; y += 32) {
+          for (let x = 16; x < 256; x += 32) {
+            ctx.beginPath();
+            ctx.arc(x, y, 4, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+      } else if (kind === 'stripes') {
+        ctx.fillStyle = 'rgba(0,0,0,0.12)';
+        for (let x = 0; x < 256; x += 24) {
+          ctx.fillRect(x, 0, 10, 256);
+        }
+      }
+
+      const tex = new THREE.CanvasTexture(c);
+      tex.wrapS = THREE.RepeatWrapping;
+      tex.wrapT = THREE.RepeatWrapping;
+      tex.repeat.set(2, 2);
+      return tex;
+    }
+
+    const TEXTURE_KINDS = ['noise', 'grid', 'dots', 'stripes'];
+
+    function makeHalftoneShadowTexture() {
+      const c = document.createElement('canvas');
+      c.width = 256;
+      c.height = 256;
+      const ctx = c.getContext('2d');
+      ctx.clearRect(0, 0, 256, 256);
+      const center = 128;
+      const maxR = 110;
+      for (let y = 8; y < 256; y += 12) {
+        for (let x = 8; x < 256; x += 12) {
+          const dx = x - center;
+          const dy = y - center;
+          const d = Math.sqrt(dx * dx + dy * dy);
+          if (d > maxR) continue;
+          const falloff = 1 - d / maxR;
+          const r = 1.2 + falloff * 3.2;
+          ctx.fillStyle = `rgba(40,40,40,${0.12 + falloff * 0.2})`;
+          ctx.beginPath();
+          ctx.arc(x, y, r, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+      const tex = new THREE.CanvasTexture(c);
+      tex.needsUpdate = true;
+      return tex;
+    }
+
+    const HALFTONE_SHADOW_TEX = makeHalftoneShadowTexture();
+
+    function attachHalftoneShadow(shape) {
+      const shadowMat = new THREE.MeshBasicMaterial({
+        map: HALFTONE_SHADOW_TEX,
+        transparent: true,
+        depthWrite: false,
+        opacity: 0.9
+      });
+      const shadowGeo = new THREE.PlaneGeometry(1.6, 1.6);
+      const shadow = new THREE.Mesh(shadowGeo, shadowMat);
+      shadow.rotation.x = -Math.PI / 2;
+      shadow.position.y = 0.02;
+      shadow.renderOrder = 1;
+      shape.userData.halftoneShadow = shadow;
+      scene.add(shadow);
+      return shadow;
+    }
+
+    function updateHalftoneShadow(shape) {
+      const shadow = shape.userData.halftoneShadow;
+      if (!shadow) return;
+      const box = new THREE.Box3().setFromObject(shape);
+      const size = new THREE.Vector3();
+      box.getSize(size);
+      const s = Math.max(size.x, size.z) * 1.35;
+      shadow.scale.set(s, s, 1);
+      shadow.position.x = shape.position.x;
+      shadow.position.z = shape.position.z;
+      shadow.position.y = 0.02;
+    }
+
     const shapeDefs = [
-      { type: 'cube', size: SHAPE_SIZE_MEDIUM, color: PRIMARY_COLORS[0], finish: MATERIAL_PRESETS[0], position: new THREE.Vector3(-2, SHAPE_SIZE_MEDIUM / 2, 0) },
-      { type: 'sphere', size: SHAPE_SIZE_SMALL, color: PRIMARY_COLORS[1], finish: MATERIAL_PRESETS[1], position: new THREE.Vector3(0, SHAPE_SIZE_SMALL / 2, 0) },
-      { type: 'cone', size: SHAPE_SIZE_LARGE, color: PRIMARY_COLORS[2], finish: MATERIAL_PRESETS[2], position: new THREE.Vector3(2, SHAPE_SIZE_LARGE / 2, 0) }
+      { type: 'cube', size: SHAPE_SIZE_MEDIUM, color: PRIMARY_COLORS[0], finish: MATERIAL_PRESETS[0], textureKind: 'stripes', position: new THREE.Vector3(-2, SHAPE_SIZE_MEDIUM / 2, 0) },
+      { type: 'sphere', size: SHAPE_SIZE_SMALL, color: PRIMARY_COLORS[1], finish: MATERIAL_PRESETS[1], textureKind: 'grid', position: new THREE.Vector3(0, SHAPE_SIZE_SMALL / 2, 0) },
+      { type: 'cone', size: SHAPE_SIZE_LARGE, color: PRIMARY_COLORS[2], finish: MATERIAL_PRESETS[2], textureKind: 'dots', position: new THREE.Vector3(2, SHAPE_SIZE_LARGE / 2, 0) }
     ];
 
     shapeDefs.forEach((def, index) => {
@@ -105,7 +331,8 @@
       const material = new THREE.MeshStandardMaterial({
         color: def.color,
         roughness: def.finish.roughness,
-        metalness: def.finish.metalness
+        metalness: def.finish.metalness,
+        map: makeProceduralTexture(def.textureKind)
       });
 
       const shape = new THREE.Mesh(geometry, material);
@@ -113,9 +340,11 @@
       shape.name = def.type.charAt(0).toUpperCase() + def.type.slice(1) + ' ' + (index + 1);
       shape.castShadow = true;
       shape.receiveShadow = true;
+      shape.userData.textureKind = def.textureKind;
 
       scene.add(shape);
       cubes.push(shape);
+      attachHalftoneShadow(shape);
     });
 
     // Create a white dollhouse room (front wall removed).
@@ -215,10 +444,11 @@
     }
 
     function getRoomInnerBox() {
-      const halfW = room.width / 2 - ROOM_COLLISION_GAP;
-      const halfD = room.depth / 2 - ROOM_COLLISION_GAP;
+      const wallGap = ROOM_COLLISION_GAP + VIEW_MARGIN;
+      const halfW = room.width / 2 - wallGap;
+      const halfD = room.depth / 2 - wallGap;
       return new THREE.Box3(
-        new THREE.Vector3(-halfW, ROOM_COLLISION_GAP, -halfD),
+        new THREE.Vector3(-halfW, 0, -halfD),
         new THREE.Vector3(halfW, room.height - ROOM_COLLISION_GAP, halfD)
       );
     }
@@ -250,6 +480,19 @@
     const collisionHelpers = new Map();
 
     function refreshCollisionHelpers() {
+      for (const [shape, helper] of collisionHelpers.entries()) {
+        if (!cubes.includes(shape)) {
+          scene.remove(helper);
+          collisionHelpers.delete(shape);
+        } else {
+          helper.visible = DEBUG_COLLISION;
+          if (DEBUG_COLLISION) {
+            helper.box.setFromObject(shape);
+            helper.updateMatrixWorld(true);
+          }
+        }
+      }
+
       if (!DEBUG_COLLISION) return;
 
       cubes.forEach((shape) => {
@@ -263,13 +506,6 @@
         helper.visible = true;
         helper.updateMatrixWorld(true);
       });
-
-      for (const [shape, helper] of collisionHelpers.entries()) {
-        if (!cubes.includes(shape)) {
-          scene.remove(helper);
-          collisionHelpers.delete(shape);
-        }
-      }
     }
 
     // Add warm, soft lighting with gentle shadows.
@@ -278,16 +514,6 @@
 
     const directionalLight = new THREE.DirectionalLight(DIR_LIGHT_COLOR, DIR_LIGHT_INTENSITY);
     directionalLight.position.set(5, 10, 7);
-    directionalLight.castShadow = true;
-    directionalLight.shadow.mapSize.width = SHADOW_MAP_SIZE;
-    directionalLight.shadow.mapSize.height = SHADOW_MAP_SIZE;
-    directionalLight.shadow.bias = SHADOW_BIAS;
-    directionalLight.shadow.camera.near = 0.5;
-    directionalLight.shadow.camera.far = 40;
-    directionalLight.shadow.camera.left = -12;
-    directionalLight.shadow.camera.right = 12;
-    directionalLight.shadow.camera.top = 12;
-    directionalLight.shadow.camera.bottom = -12;
     scene.add(directionalLight);
 
     // Create the Raycaster and mouse position.
@@ -375,40 +601,142 @@
       event.preventDefault();
     });
 
-    // Add DragControls for left-drag move (PAN).
+    function groundShape(shape) {
+      const box = new THREE.Box3().setFromObject(shape);
+      const bottomOffset = shape.position.y - box.min.y;
+      shape.position.y = bottomOffset + 0.01;
+      shape.updateMatrixWorld(true);
+    }
+
+    // Custom left-drag on floor plane for smooth grounded movement.
     const dragControls = new DragControls(cubes, camera, renderer.domElement);
-    dragControls.mouseButtons.LEFT = THREE.MOUSE.PAN;
-    dragControls.mouseButtons.RIGHT = -1; // Disable built-in right-drag rotate; we handle right-drag scaling ourselves.
+    dragControls.enabled = false; // Disabled in favor of custom floor-plane drag.
 
     let isMoveDragging = false;
     let suppressNextClick = false;
+    let leftDragShape = null;
+    let leftDragOffset = new THREE.Vector3();
+    let lastValidDragPosition = new THREE.Vector3();
+    const floorDragPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+    const dragIntersection = new THREE.Vector3();
 
-    dragControls.addEventListener('dragstart', (event) => {
-      isMoveDragging = true;
-      suppressNextClick = true;
-      console.log('Move drag start:', event.object.name);
-    });
-
-    dragControls.addEventListener('dragend', (event) => {
-      isMoveDragging = false;
-      console.log('Move drag end:', event.object.name);
-    });
-
-    // Right-drag to scale a cube.
-    let rightDragCube = null;
-    let rightDragStartY = 0;
-    let rightDragStartScale = 1;
+    let leftDragStartX = 0;
+    let leftDragStartY = 0;
 
     renderer.domElement.addEventListener('pointerdown', (event) => {
-      // Only handle right mouse button for scaling.
+      if (event.button !== 0) return;
+
+      const hit = pick(event);
+      if (!hit) return;
+
+      leftDragShape = hit.object;
+      isMoveDragging = true;
+      leftDragStartX = event.clientX;
+      leftDragStartY = event.clientY;
+      groundShape(leftDragShape);
+      lastValidDragPosition.copy(leftDragShape.position);
+
+      raycaster.setFromCamera(mouse, camera);
+      if (raycaster.ray.intersectPlane(floorDragPlane, dragIntersection)) {
+        leftDragOffset.copy(leftDragShape.position).sub(dragIntersection);
+        leftDragOffset.y = 0;
+      }
+
+      console.log('Move drag start:', leftDragShape.name);
+    });
+
+    window.addEventListener('pointermove', (event) => {
+      if (!leftDragShape) return;
+
+      if (Math.hypot(event.clientX - leftDragStartX, event.clientY - leftDragStartY) > 4) {
+        suppressNextClick = true;
+      }
+
+      const rect = renderer.domElement.getBoundingClientRect();
+      mouse.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
+      mouse.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(mouse, camera);
+
+      if (!raycaster.ray.intersectPlane(floorDragPlane, dragIntersection)) return;
+
+      const attempted = new THREE.Vector3(
+        dragIntersection.x + leftDragOffset.x,
+        leftDragShape.position.y,
+        dragIntersection.z + leftDragOffset.z
+      );
+
+      leftDragShape.position.copy(attempted);
+      groundShape(leftDragShape);
+
+      if (canPlaceShape(leftDragShape, leftDragShape)) {
+        lastValidDragPosition.copy(leftDragShape.position);
+        return;
+      }
+
+      const start = lastValidDragPosition.clone();
+      for (let t = 0.9; t >= 0.1; t -= 0.1) {
+        leftDragShape.position.lerpVectors(start, attempted, t);
+        groundShape(leftDragShape);
+        if (canPlaceShape(leftDragShape, leftDragShape)) {
+          lastValidDragPosition.copy(leftDragShape.position);
+          return;
+        }
+      }
+
+      const tryXOnly = new THREE.Vector3(attempted.x, start.y, start.z);
+      leftDragShape.position.copy(tryXOnly);
+      groundShape(leftDragShape);
+      if (canPlaceShape(leftDragShape, leftDragShape)) {
+        lastValidDragPosition.copy(leftDragShape.position);
+        return;
+      }
+
+      const tryZOnly = new THREE.Vector3(start.x, start.y, attempted.z);
+      leftDragShape.position.copy(tryZOnly);
+      groundShape(leftDragShape);
+      if (canPlaceShape(leftDragShape, leftDragShape)) {
+        lastValidDragPosition.copy(leftDragShape.position);
+        return;
+      }
+
+      leftDragShape.position.copy(start);
+      groundShape(leftDragShape);
+    });
+
+    window.addEventListener('pointerup', (event) => {
+      if (event.button !== 0 || !leftDragShape) return;
+      console.log('Move drag end:', leftDragShape.name);
+      leftDragShape = null;
+      isMoveDragging = false;
+    });
+
+    // Right-drag to scale a shape by distance from its screen center.
+    let rightDragCube = null;
+    let rightDragStartDistance = 1;
+    let rightDragStartScale = 1;
+    let rightDragLastValidScale = 1;
+
+    function getPointerDistanceToShapeCenter(event, shape) {
+      const rect = renderer.domElement.getBoundingClientRect();
+      const center = new THREE.Vector3();
+      shape.getWorldPosition(center);
+      center.project(camera);
+
+      const centerX = (center.x * 0.5 + 0.5) * rect.width + rect.left;
+      const centerY = (-center.y * 0.5 + 0.5) * rect.height + rect.top;
+      return Math.hypot(event.clientX - centerX, event.clientY - centerY);
+    }
+
+    renderer.domElement.addEventListener('pointerdown', (event) => {
       if (event.button !== 2) return;
 
       const hit = pick(event);
       if (!hit) return;
 
       rightDragCube = hit.object;
-      rightDragStartY = event.clientY;
-      rightDragStartScale = rightDragCube.scale.x; // Cubes are scaled evenly, so x/y/z match.
+      rightDragStartDistance = Math.max(30, getPointerDistanceToShapeCenter(event, rightDragCube));
+      rightDragStartScale = rightDragCube.scale.x;
+      rightDragLastValidScale = rightDragStartScale;
       suppressNextClick = true;
 
       console.log('Scale drag start:', rightDragCube.name);
@@ -417,15 +745,24 @@
     renderer.domElement.addEventListener('pointermove', (event) => {
       if (!rightDragCube) return;
 
-      // Drag up to grow, drag down to shrink.
-      const dragDistance = rightDragStartY - event.clientY;
-      const nextScale = THREE.MathUtils.clamp(
-        rightDragStartScale + dragDistance * 0.01,
-        0.3,
-        3
-      );
+      const currentDistance = getPointerDistanceToShapeCenter(event, rightDragCube);
+      const ratio = currentDistance / Math.max(30, rightDragStartDistance);
+      const dampedRatio = 1 + (ratio - 1) * SCALE_DRAG_SENSITIVITY;
+      const nextScale = THREE.MathUtils.clamp(rightDragStartScale * dampedRatio, SCALE_MIN, 10);
+
+      if (Math.abs(nextScale - rightDragCube.scale.x) < 0.001) return;
 
       rightDragCube.scale.setScalar(nextScale);
+      rightDragCube.updateMatrixWorld(true);
+      groundShape(rightDragCube);
+
+      if (canPlaceShape(rightDragCube, rightDragCube)) {
+        rightDragLastValidScale = rightDragCube.scale.x;
+      } else {
+        rightDragCube.scale.setScalar(rightDragLastValidScale);
+        rightDragCube.updateMatrixWorld(true);
+        groundShape(rightDragCube);
+      }
     });
 
     window.addEventListener('pointerup', (event) => {
@@ -435,14 +772,294 @@
       rightDragCube = null;
     });
 
-    // Animate the cubes.
-    function animate(time) {
-      cubes.forEach((cube) => {
-        cube.rotation.x = time * 0.0003;
-        cube.rotation.y = time * 0.0005;
+    // UI wiring (+ / - / message)
+    const addShapeBtn = document.getElementById('addShapeBtn');
+    const removeShapeBtn = document.getElementById('removeShapeBtn');
+    const clearShapesBtn = document.getElementById('clearShapesBtn');
+    const uiMessage = document.getElementById('uiMessage');
+    let uiMessageTimer = null;
+
+    addShapeBtn.style.width = BUTTON_SIZE + 'px';
+    addShapeBtn.style.height = BUTTON_SIZE + 'px';
+    removeShapeBtn.style.width = BUTTON_SIZE + 'px';
+    removeShapeBtn.style.height = BUTTON_SIZE + 'px';
+    addShapeBtn.style.background = BUTTON_PASTEL_BG;
+    removeShapeBtn.style.background = BUTTON_PASTEL_BG;
+    clearShapesBtn.style.background = BUTTON_PASTEL_BG;
+    addShapeBtn.style.boxShadow = BUTTON_SHADOW;
+    removeShapeBtn.style.boxShadow = BUTTON_SHADOW;
+    clearShapesBtn.style.boxShadow = BUTTON_SHADOW;
+    addShapeBtn.style.fontFamily = UI_FONT;
+    removeShapeBtn.style.fontFamily = UI_FONT;
+    clearShapesBtn.style.fontFamily = UI_FONT;
+    uiMessage.style.fontFamily = UI_FONT;
+
+    function showUiMessage(text) {
+      uiMessage.textContent = text;
+      clearTimeout(uiMessageTimer);
+      uiMessageTimer = setTimeout(() => {
+        uiMessage.textContent = '';
+      }, MESSAGE_TIMEOUT_MS);
+    }
+
+    function createShapeMesh(type, size, color, finish, textureKind = TEXTURE_KINDS[Math.floor(Math.random() * TEXTURE_KINDS.length)]) {
+      let geometry;
+      if (type === 'cube') {
+        geometry = new THREE.BoxGeometry(size, size, size);
+      } else if (type === 'sphere') {
+        geometry = new THREE.SphereGeometry(size / 2, 32, 32);
+      } else {
+        geometry = new THREE.ConeGeometry(size / 2, size, 32);
+      }
+
+      const material = new THREE.MeshStandardMaterial({
+        color,
+        roughness: finish.roughness,
+        metalness: finish.metalness,
+        map: makeProceduralTexture(textureKind)
       });
 
+      const shape = new THREE.Mesh(geometry, material);
+      shape.name = type.charAt(0).toUpperCase() + type.slice(1);
+      shape.castShadow = true;
+      shape.receiveShadow = true;
+      shape.userData.textureKind = textureKind;
+      return shape;
+    }
+
+    function findNonCollidingPosition(shape) {
+      const box = new THREE.Box3().setFromObject(shape);
+      const size = new THREE.Vector3();
+      box.getSize(size);
+      const halfW = size.x / 2;
+      const halfD = size.z / 2;
+      const halfH = size.y / 2;
+
+      for (let attempt = 0; attempt < SPAWN_ATTEMPTS; attempt++) {
+        const minX = -room.width / 2 + (ROOM_COLLISION_GAP + VIEW_MARGIN) + halfW;
+        const maxX = room.width / 2 - (ROOM_COLLISION_GAP + VIEW_MARGIN) - halfW;
+        const minZ = -room.depth / 2 + (ROOM_COLLISION_GAP + VIEW_MARGIN) + halfD;
+        const maxZ = room.depth / 2 - (ROOM_COLLISION_GAP + VIEW_MARGIN) - halfD;
+
+        const x = THREE.MathUtils.lerp(minX, maxX, Math.random());
+        const z = THREE.MathUtils.lerp(minZ, maxZ, Math.random());
+        const y = halfH + 0.01;
+
+        shape.position.set(x, y, z);
+        shape.updateMatrixWorld(true);
+
+        if (canPlaceShape(shape, shape)) return true;
+      }
+
+      return false;
+    }
+
+    let lastSpawnedColor = null;
+    let secondLastSpawnedColor = null;
+
+    function addRandomShape() {
+      if (cubes.length >= MAX_SHAPES) {
+        showUiMessage('Gallery is full.');
+        return;
+      }
+
+      const types = ['cube', 'sphere', 'cone'];
+      const type = types[Math.floor(Math.random() * types.length)];
+      let availableColors = PRIMARY_COLORS.filter((c) => c !== lastSpawnedColor && c !== secondLastSpawnedColor);
+      if (availableColors.length === 0) {
+        availableColors = PRIMARY_COLORS.filter((c) => c !== lastSpawnedColor);
+      }
+      const color = availableColors[Math.floor(Math.random() * availableColors.length)];
+      secondLastSpawnedColor = lastSpawnedColor;
+      lastSpawnedColor = color;
+      const finish = MATERIAL_PRESETS[Math.floor(Math.random() * MATERIAL_PRESETS.length)];
+      const randomSize = THREE.MathUtils.lerp(SHAPE_SIZE_SMALL, SHAPE_SIZE_LARGE, Math.random());
+      const shape = createShapeMesh(type, randomSize, color, finish);
+
+      if (!findNonCollidingPosition(shape)) {
+        shape.geometry.dispose();
+        shape.material.dispose();
+        showUiMessage('No space for a new shape.');
+        return;
+      }
+
+      scene.add(shape);
+      cubes.push(shape);
+      attachHalftoneShadow(shape);
+      if (dragControls.objects && !dragControls.objects.includes(shape)) {
+        dragControls.objects.push(shape);
+      }
+    }
+
+    function removeSelectedShape() {
+      if (!selectedShape) {
+        showUiMessage(SELECT_MESSAGE_TEXT);
+        return;
+      }
+
+      const shape = selectedShape;
+      selectedShape = null;
+      if (hovered === shape) hovered = null;
+      if (leftDragShape === shape) {
+        leftDragShape = null;
+        isMoveDragging = false;
+      }
+      if (rightDragCube === shape) {
+        rightDragCube = null;
+      }
+
+      scene.remove(shape);
+      const cubeIndex = cubes.indexOf(shape);
+      if (cubeIndex !== -1) cubes.splice(cubeIndex, 1);
+
+      if (Array.isArray(dragControls.objects)) {
+        const objIndex = dragControls.objects.indexOf(shape);
+        if (objIndex !== -1) dragControls.objects.splice(objIndex, 1);
+      }
+
+      const helper = collisionHelpers.get(shape);
+      if (helper) {
+        scene.remove(helper);
+        collisionHelpers.delete(shape);
+      }
+
+      const shadow = shape.userData.halftoneShadow;
+      if (shadow) {
+        scene.remove(shadow);
+        shadow.geometry.dispose();
+        shadow.material.dispose();
+        shape.userData.halftoneShadow = null;
+      }
+
+      shape.geometry.dispose();
+      if (shape.material.map) shape.material.map.dispose();
+      shape.material.dispose();
+    }
+
+    function clearAllShapes() {
+      [...cubes].forEach((shape) => {
+        const shadow = shape.userData.halftoneShadow;
+        if (shadow) {
+          scene.remove(shadow);
+          shadow.geometry.dispose();
+          shadow.material.dispose();
+          shape.userData.halftoneShadow = null;
+        }
+        const helper = collisionHelpers.get(shape);
+        if (helper) {
+          scene.remove(helper);
+          collisionHelpers.delete(shape);
+        }
+        scene.remove(shape);
+        shape.geometry.dispose();
+        if (shape.material.map) shape.material.map.dispose();
+        shape.material.dispose();
+      });
+      cubes.length = 0;
+      selectedShape = null;
+      hovered = null;
+      leftDragShape = null;
+      rightDragCube = null;
+      isMoveDragging = false;
+      if (Array.isArray(dragControls.objects)) dragControls.objects.length = 0;
+    }
+
+    addShapeBtn.addEventListener('click', addRandomShape);
+    removeShapeBtn.addEventListener('click', removeSelectedShape);
+    clearShapesBtn.addEventListener('click', clearAllShapes);
+
+    // Animation toggle (Step 14)
+    let animationEnabled = ANIMATION_ENABLED_DEFAULT;
+    const animToggle = document.getElementById('animToggle');
+    animToggle.checked = animationEnabled;
+    animToggle.addEventListener('change', () => {
+      animationEnabled = animToggle.checked;
+    });
+
+    // Cursor trail (Step 15)
+    const trailCanvas = document.getElementById('cursorTrail');
+    const trailCtx = trailCanvas.getContext('2d');
+    const trailPoints = [];
+
+    function resizeTrailCanvas() {
+      const rect = renderer.domElement.getBoundingClientRect();
+      trailCanvas.width = Math.round(rect.width);
+      trailCanvas.height = Math.round(rect.height);
+    }
+
+    function addTrailPoint(clientX, clientY) {
+      const rect = renderer.domElement.getBoundingClientRect();
+      const x = clientX - rect.left;
+      const y = clientY - rect.top;
+      const last = trailPoints[trailPoints.length - 1];
+      const nx = last ? last.x + (x - last.x) * (1 - TRAIL_SMOOTHING) : x;
+      const ny = last ? last.y + (y - last.y) * (1 - TRAIL_SMOOTHING) : y;
+      trailPoints.push({
+        x: nx,
+        y: ny,
+        t: performance.now(),
+        color: TRAIL_COLORS[Math.floor(Math.random() * TRAIL_COLORS.length)],
+        shape: TRAIL_SHAPES[Math.floor(Math.random() * TRAIL_SHAPES.length)]
+      });
+      if (trailPoints.length > TRAIL_MAX_POINTS) trailPoints.shift();
+    }
+
+    function drawTrail(now) {
+      trailCtx.clearRect(0, 0, trailCanvas.width, trailCanvas.height);
+      const cutoff = now - TRAIL_FADE_MS;
+      while (trailPoints.length && trailPoints[0].t < cutoff) trailPoints.shift();
+      if (trailPoints.length < 1) return;
+
+      for (let i = 0; i < trailPoints.length; i++) {
+        const p = trailPoints[i];
+        const t = trailPoints.length === 1 ? 1 : i / (trailPoints.length - 1); // 0 tail, 1 mouse
+        const age = (now - p.t) / TRAIL_FADE_MS;
+        const alpha = Math.max(0, 1 - age) * 0.75;
+        const size = 4 + t * 10;
+        trailCtx.save();
+        trailCtx.strokeStyle = p.color.replace(/[\d.]+\)$/, alpha.toFixed(3) + ')');
+        trailCtx.lineWidth = 1.5 + t * 1.2;
+        trailCtx.beginPath();
+
+        if (p.shape === 'circle') {
+          trailCtx.arc(p.x, p.y, size / 2, 0, Math.PI * 2);
+        } else if (p.shape === 'square') {
+          trailCtx.rect(p.x - size / 2, p.y - size / 2, size, size);
+        } else {
+          // triangle
+          trailCtx.moveTo(p.x, p.y - size / 2);
+          trailCtx.lineTo(p.x + size / 2, p.y + size / 2);
+          trailCtx.lineTo(p.x - size / 2, p.y + size / 2);
+          trailCtx.closePath();
+        }
+
+        trailCtx.stroke();
+        trailCtx.restore();
+      }
+    }
+
+    renderer.domElement.addEventListener('pointermove', (event) => {
+      addTrailPoint(event.clientX, event.clientY);
+    });
+
+    // Animate the cubes.
+    let lastAnimTime = null;
+    function animate(time) {
+      const delta = lastAnimTime === null ? 0 : (time - lastAnimTime);
+      if (animationEnabled) {
+        cubes.forEach((cube) => {
+          const isInteractingShape = cube === hovered || cube === leftDragShape || cube === rightDragCube;
+          if (!isInteractingShape) {
+            cube.rotation.x += delta * ROTATION_SPEED_X;
+            cube.rotation.y += delta * ROTATION_SPEED_Y;
+          }
+        });
+      }
+      lastAnimTime = time;
+
+      cubes.forEach(updateHalftoneShadow);
       refreshCollisionHelpers();
+      drawTrail(performance.now());
       renderer.render(scene, camera);
     }
 
@@ -468,10 +1085,10 @@
 
         let placedOk = false;
         for (let attempt = 0; attempt < SPAWN_ATTEMPTS; attempt++) {
-          const minX = -room.width / 2 + ROOM_COLLISION_GAP + halfW;
-          const maxX = room.width / 2 - ROOM_COLLISION_GAP - halfW;
-          const minZ = -room.depth / 2 + ROOM_COLLISION_GAP + halfD;
-          const maxZ = room.depth / 2 - ROOM_COLLISION_GAP - halfD;
+          const minX = -room.width / 2 + (ROOM_COLLISION_GAP + VIEW_MARGIN) + halfW;
+          const maxX = room.width / 2 - (ROOM_COLLISION_GAP + VIEW_MARGIN) - halfW;
+          const minZ = -room.depth / 2 + (ROOM_COLLISION_GAP + VIEW_MARGIN) + halfD;
+          const maxZ = room.depth / 2 - (ROOM_COLLISION_GAP + VIEW_MARGIN) - halfD;
 
           const x = THREE.MathUtils.lerp(minX, maxX, Math.random());
           const z = THREE.MathUtils.lerp(minZ, maxZ, Math.random());
@@ -503,16 +1120,47 @@
       });
     }
 
+    function reclampShapesToRoom() {
+      cubes.forEach((shape) => {
+        shape.updateMatrixWorld(true);
+
+        let safety = 0;
+        while (!isBoxInsideRoom(getShapeBox(shape)) && safety < RESIZE_RECLAMP_ATTEMPTS) {
+          shape.scale.multiplyScalar(0.95);
+          shape.updateMatrixWorld(true);
+          safety++;
+        }
+
+        const box = new THREE.Box3().setFromObject(shape);
+        const size = new THREE.Vector3();
+        box.getSize(size);
+        const halfW = size.x / 2;
+        const halfD = size.z / 2;
+        const halfH = size.y / 2;
+        const minX = -room.width / 2 + (ROOM_COLLISION_GAP + VIEW_MARGIN) + halfW;
+        const maxX = room.width / 2 - (ROOM_COLLISION_GAP + VIEW_MARGIN) - halfW;
+        const minZ = -room.depth / 2 + (ROOM_COLLISION_GAP + VIEW_MARGIN) + halfD;
+        const maxZ = room.depth / 2 - (ROOM_COLLISION_GAP + VIEW_MARGIN) - halfD;
+
+        shape.position.x = THREE.MathUtils.clamp(shape.position.x, minX, maxX);
+        shape.position.z = THREE.MathUtils.clamp(shape.position.z, minZ, maxZ);
+        shape.position.y = Math.max(halfH + 0.01, shape.position.y);
+        shape.updateMatrixWorld(true);
+      });
+    }
+
     // Resize the scene.
     function resize() {
-      const width = Math.min(window.innerWidth - 32, 1100);
-      const height = Math.max(320, Math.min(window.innerHeight - 220, 760));
+      const width = Math.max(320, window.innerWidth - 32);
+      const height = Math.max(320, window.innerHeight - 220);
 
       renderer.setSize(width, height);
       camera.aspect = width / height;
       camera.updateProjectionMatrix();
 
       buildOrUpdateRoom();
+      reclampShapesToRoom();
+      resizeTrailCanvas();
     }
 
     window.addEventListener('resize', resize);
